@@ -34,7 +34,7 @@ A lightweight, terminal-based **POCSAG & FLEX** pager receiver, band scanner, an
 * `b` — Switch band live (`900` → `VHF` → `UHF`) without quitting
 * `l` — Manage frequency list for the active band (`a` add, `d` delete, `Enter` tune)
 * `n` — Tune to the next frequency in the active band
-* `a` — Toggle auto-scan across saved frequencies in the active band
+* `a` — Toggle smart auto-scan across saved frequencies (automatically holds on active bursts `|HLD`)
 * `s` — Sweep a band (`900 MHz`, `VHF`, `UHF`) to discover active frequencies
 * `g` — Cycle RF tuner gain (`19.7`, `25.4`, `29.7`, `33.8` dB)
 * `d` — Toggle duplicate & multi-recipient group message collapsing (`DED` / `RAW`)
@@ -48,6 +48,7 @@ A lightweight, terminal-based **POCSAG & FLEX** pager receiver, band scanner, an
 ## Features
 * **Smart Group Deduplication:** Collapses repeated simulcast broadcasts and multi-recipient group bursts into single `[xN grp]` rows while keeping the longest decoded message.
 * **FLEX Header Restoration:** Automatically reconstructs common 2-character clipped FLEX gateway prefixes (`From:`, `Subject:`, `Message:`, `Status:`, etc.) and highlights predicted words in yellow.
+* **Live Activity & Smart Scan Hold:** Displays a rolling messages-per-minute counter (`|Xm/m`) in the status bar and automatically pauses auto-scan hopping (`|HLD`) for 10 seconds when active traffic arrives.
 * **Dual Logging:** Saves clean, timestamped human-readable logs (`.log`) alongside untouched raw decoder streams (`.log.raw`).
 
 ## License
