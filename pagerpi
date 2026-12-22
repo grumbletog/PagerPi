@@ -656,7 +656,12 @@ def ui(stdscr):
                     meta_p = f"{t[:5]} {to[:6]:<6} " if w < 75 else f"{t:<8} {fq[:8]:<8} {proto[:5]:<5} {to[:9]:<9} "
                     draw_msg_line(stdscr, 2 + i, 0, meta_p, body, max(1, w - 1), idx == sel, kw_filter)
                 action = "Start" if active_log is None else ("Resm" if paused else "Paus")
-                stdscr.addstr(h - 1, 0, f" [p]{action} [e]End [a]Scn [s]Swp [l]Lst [b]Bnd [d]Dup [k]Key {'[z]Clr ' if kw_filter else ''}[v]Ses [?]Hlp [q] ".ljust(max(1, w - 1))[:max(1, w - 1)], curses.color_pair(1))
+                clr_tag = "[z]Clr " if kw_filter else ""
+                right_tag = " [?]Hlp [q] "
+                left_tag = (f" [p]{action} [e]End [b]Bnd [d]Dup [k]Key {clr_tag}" if w < 75 else f" [p]{action} [e]End [a]Scn [s]Swp [l]Lst [b]Bnd [d]Dup [k]Key {clr_tag}[v]Ses")
+                avail = max(1, w - 1 - len(right_tag))
+                foot = left_tag[:avail].ljust(avail) + right_tag[:max(0, w - 1 - avail)]
+                stdscr.addstr(h - 1, 0, foot[:max(1, w - 1)], curses.color_pair(1))
             stdscr.refresh()
             ch = stdscr.getch()
             if page == "main":
