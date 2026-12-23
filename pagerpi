@@ -286,11 +286,16 @@ def run_sweep(lo_m, hi_m, secs=15):
     if os.path.exists(tmp):
         os.remove(tmp)
     try:
-        subprocess.run(f"timeout {secs+5} rtl_power -f {lo_m}M:{hi_m}M:12.5k -g 42 -i 2 -e {secs}s {tmp}", shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(
+            f"timeout {secs+5} rtl_power -f {lo_m}M:{hi_m}M:12.5k -g 28 -i 2 -e {secs}s {tmp}",
+            shell=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     except KeyboardInterrupt:
         subprocess.run("pkill -9 rtl_power", shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return []
-    peaks = {}
+    rows_bins = []
     if os.path.exists(tmp):
         with open(tmp, errors="replace") as f:
             for row in csv.reader(f):
@@ -300,6 +305,7 @@ def run_sweep(lo_m, hi_m, secs=15):
                     hz_low, step = float(row[2]), float(row[4])
                 except ValueError:
                     continue
+                bins = {}
                 for i, db in enumerate(row[6:]):
                     try:
                         v = float(db)
@@ -311,12 +317,38 @@ def run_sweep(lo_m, hi_m, secs=15):
                     if lo_m <= fm <= hi_m:
                         if lo_m == 929.0 and (930.0 < fm < 931.0):
                             continue
-                        if v > peaks.get(fm, -999.0):
-                            peaks[fm] = v
+                        bins[fm] = max(bins.get(fm, -999.0), v)
+                if bins:
+                    rows_bins.append(bins)
         os.remove(tmp)
+    if not rows_bins:
+        return []
+    all_freqs = sorted({fm for b in rows_bins for fm in b})
+    n_rows = len(rows_bins)
+    scored = []
+    for fm in all_freqs:
+        vals = [b[fm] for b in rows_bins if fm in b]
+        if not vals:
+            continue
+        peak_db = max(vals)
+        hits = len(vals)
+        ratio = hits / n_rows
+        neighbors = [
+            b[nfm]
+            for b in rows_bins
+            for nfm in (round(fm - 0.025, 4), round(fm + 0.025, 4))
+            if nfm in b
+        ]
+        floor_db = sum(neighbors) / len(neighbors) if neighbors else peak_db
+        prominence = max(0.0, peak_db - floor_db)
+        # Penalize near-100% constant carriers; reward intermittent bursts + prominence
+        carrier_penalty = 8.0 if ratio > 0.95 else 0.0
+        score = peak_db + (hits * 1.5) + (prominence * 1.2) - carrier_penalty
+        scored.append((score, fm, peak_db))
+    scored.sort(key=lambda x: x[0], reverse=True)
     results = []
-    for fm, db in sorted(peaks.items(), key=lambda x: x[1], reverse=True):
-        if all(abs(fm - p[0]) > 0.015 for p in results):
+    for _, fm, db in scored:
+        if all(abs(fm - p[0]) > 0.025 for p in results):
             results.append((fm, db))
         if len(results) >= 15:
             break
@@ -678,6 +710,7 @@ def ui(stdscr):
             ch = stdscr.getch()
             if page == "main":
                 if ch in (ord("q"), ord("Q")): break
+                elif ch in (ord("s"), ord("S")): sub_sel, page = 0, "bands"
                 elif is_rt(ch) and msgs: view_src, page = "live", "view"
                 elif ch in (ord("p"), ord("P")):
                     if active_log is not None and not paused:
