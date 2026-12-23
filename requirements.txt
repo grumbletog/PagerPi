@@ -1,0 +1,5 @@
+# PagerPi uses Python standard library modules only (curses, subprocess, threading, etc.).
+# System CLI dependencies required (install via apt, not pip):
+#   rtl-sdr      (provides rtl_fm and rtl_power)
+#   multimon-ng  (POCSAG & FLEX decoder)
+#   tmux         (optional; only for background/detach mode)

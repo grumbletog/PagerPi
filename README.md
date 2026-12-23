@@ -12,7 +12,7 @@ A lightweight, terminal-based **POCSAG & FLEX** pager receiver, band scanner, an
 ## Default Frequency Presets
 * **900 MHz Band (`929–932 MHz`):** Common North American commercial, medical, and nationwide simulcast paging channels (`929.6125M`, `929.6625M`, `929.9375M`, `931.0625M`, `931.2125M`, `931.9375M`)
 * **VHF High-Band (`152–159 MHz`):** Regional commercial and on-site facility POCSAG channels (`152.0075M`–`158.7000M`)
-* **UHF Band (`454–465 MHz`):** Commercial Part 22 and campus/hospital on-site paging channels (`454.0250M`–`465.0000M`)
+* **UHF Band (`454–465 MHz` presets; `454–463 MHz` band sweep):** Commercial Part 22 and campus/hospital on-site paging channels (`454.0250M`–`465.0000M`; `[s]` sweeps `454.0–463.0 MHz`)
 * *Custom frequencies can be added or removed directly inside the UI (`[l]`) and are saved per band.*
 
 ## Quick Start
@@ -44,12 +44,17 @@ A lightweight, terminal-based **POCSAG & FLEX** pager receiver, band scanner, an
 * `Enter` — Open full-screen view for the selected message
 * `?` — Open built-in Quick Start Guide & README
 * `q` — Quit decoder and return to the launcher menu (`q` on menu exits to shell)
+* **Session Naming:** On launch (or when pressing `p` from `STOPPED`), enter a session name (letters, numbers, spaces, `_`, `-`, or `.`; `Enter` uses the timestamp default, `Esc` cancels) to create `logs/pagers_<name>.log` and `.raw`
+* **Frequency List (`[l]`):** `b` switches bands, `g` cycles gain, `a` adds a frequency, `d`/Backspace deletes, `Enter`/`c` tunes
+* **Band Sweep (`[s]`):** `t` tunes directly to a peak (adding it if missing), `Enter`/`c` toggles add/remove
+* **Auto-Scan Timing:** Hops after ~15 seconds without decoded traffic and holds for 10 seconds (`|HLD`) on active bursts
 
 ## Features
 * **Smart Group Deduplication:** Collapses repeated simulcast broadcasts and multi-recipient group bursts into single `[xN grp]` rows while keeping the longest decoded message.
 * **FLEX Header Restoration:** Automatically reconstructs common 2-character clipped FLEX gateway prefixes (`From:`, `Subject:`, `Message:`, `Status:`, etc.) and highlights predicted words in yellow.
-* **Live Activity & Smart Scan Hold:** Displays a rolling messages-per-minute counter (`|Xm/m`) in the status bar and automatically pauses auto-scan hopping (`|HLD`) for 10 seconds when active traffic arrives.
+* **Live Activity & Smart Scan Hold:** Displays a rolling messages-per-minute counter (`|Xm/m`) in the status bar, hops after ~15 seconds idle during auto-scan, and holds (`|HLD`) for 10 seconds when active traffic arrives.
 * **Dual Logging:** Saves clean, timestamped human-readable logs (`.log`) alongside untouched raw decoder streams (`.log.raw`).
+* **Status Badges & Recovery:** Header badges report `SDR:OK`, `SDR:BUSY`, `SDR:NO USB`, `PAUSED`, or `STOPPED`, auto-restarting `rtl_fm`/`multimon-ng` when USB is present and surfacing log/reader errors in a modal dialog.
 
 ## License
 This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
