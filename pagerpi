@@ -327,7 +327,7 @@ def stop_receiver(proc):
     stop_evt.set()
     kill_proc(proc)
     if reader_thread is not None:
-        reader_thread.join()
+        reader_thread.join(timeout=2.0)
         reader_thread = None
 
 def tune_to(idx, proc, gain, logpath):
