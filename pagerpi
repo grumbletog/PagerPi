@@ -710,7 +710,7 @@ def ui(stdscr):
             ch = stdscr.getch()
             if page == "main":
                 if ch in (ord("q"), ord("Q")): break
-                elif ch in (ord("s"), ord("S")): sub_sel, page = 0, "bands"
+                elif ch in (ord("s"), ord("S")): sub_sel, page = 0, "band"
                 elif is_rt(ch) and msgs: view_src, page = "live", "view"
                 elif ch in (ord("p"), ord("P")):
                     if active_log is not None and not paused:
