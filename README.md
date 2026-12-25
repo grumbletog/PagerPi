@@ -56,6 +56,11 @@ A lightweight, terminal-based **POCSAG & FLEX** pager receiver, band scanner, an
 * **Dual Logging:** Saves clean, timestamped human-readable logs (`.log`) alongside untouched raw decoder streams (`.log.raw`).
 * **Status Badges & Recovery:** Header badges report `SDR:OK`, `SDR:BUSY`, `SDR:NO USB`, `PAUSED`, or `STOPPED`, auto-restarting `rtl_fm`/`multimon-ng` when USB is present and surfacing log/reader errors in a modal dialog.
 
+## Acknowledgments
+* **Osmocom `rtl-sdr`** (`rtl_fm`, `rtl_power`) for SDR capture and sweep tooling.
+* **`multimon-ng`** for POCSAG and FLEX demodulation/decoding.
+* **`tmux`** for persistent terminal sessions on handheld and SSH setups.
+
 ## License
 This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
 
