@@ -24,7 +24,7 @@ A lightweight, terminal-based **POCSAG & FLEX** pager receiver, band scanner, an
    ```bash
    ./run.sh
    ```
-   * Select a band (`1`–`3`) for background `tmux` mode, `4` for direct single-terminal mode, or `5` for the built-in guide.
+   * Select a band (`1`–`3`) for background `tmux` mode, `4` for direct single-terminal mode, `5` for the built-in guide, or `6` for **Band Sweep** (`./run.sh` passes `--sweep` to `pagerpi`).
    * **Detach (keep running in background):** `Ctrl + B`, then `D`
    * **Reattach:** `./run.sh` or `tmux -2 attach -d -t pagerpi`
 
@@ -43,10 +43,10 @@ A lightweight, terminal-based **POCSAG & FLEX** pager receiver, band scanner, an
 * `v` — Browse and inspect saved session logs (`logs/`)
 * `Enter` — Open full-screen view for the selected message
 * `?` — Open built-in Quick Start Guide & README
-* `q` — Quit decoder and return to the launcher menu (`q` on menu exits to shell)
+* `q` — Quit decoder from any screen and return to the launcher menu (`z`/`Left`/`Esc` goes back one screen; `q` on menu exits to shell)
 * **Session Naming:** On launch (or when pressing `p` from `STOPPED`), enter a session name (letters, numbers, spaces, `_`, `-`, or `.`; `Enter` uses the timestamp default, `Esc` cancels) to create `logs/pagers_<name>.log` and `.raw`
 * **Frequency List (`[l]`):** `b` switches bands, `g` cycles gain, `a` adds a frequency, `d`/Backspace deletes, `Enter`/`c` tunes
-* **Band Sweep (`[s]`):** `t` tunes directly to a peak (adding it if missing), `Enter`/`c` toggles add/remove
+* **Band Sweep (`[s]` or `./run.sh` option `6` / `--sweep`):** Starts directly in sweep mode when launched with `--sweep`; `t` tunes directly to a peak (adding it if missing), `Enter`/`c` toggles add/remove
 * **Auto-Scan Timing:** Hops after ~15 seconds without decoded traffic and holds for 10 seconds (`|HLD`) on active bursts
 
 ## Features

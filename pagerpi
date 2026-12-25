@@ -4,7 +4,9 @@ if "TMUX" in os.environ: os.environ["TERM"] = "screen-256color"
 elif not os.environ.get("TERM"): os.environ["TERM"] = "xterm-256color"
 import curses, sys, textwrap, re, csv, glob, json, math, time, signal, subprocess, threading, queue
 
-BAND_MODE = sys.argv[1].lower() if len(sys.argv) > 1 and sys.argv[1].lower() in ("900", "vhf", "uhf") else "900"
+SWEEP_ON_START = "--sweep" in sys.argv[1:]
+_pos_args = [a for a in sys.argv[1:] if not a.startswith("-")]
+BAND_MODE = _pos_args[0].lower() if _pos_args and _pos_args[0].lower() in ("900", "vhf", "uhf") else "900"
 CFG = os.path.expanduser(f"~/.pager_freqs_{BAND_MODE}.json")
 BAND_FREQS = {
     "900": ["929.6125M", "929.6625M", "929.9375M", "931.0625M", "931.2125M", "931.9375M"],
@@ -68,10 +70,10 @@ def save_freqs(freqs):
         pass
 
 FREQS = load_freqs()
-if len(sys.argv) > 1 and sys.argv[1].lower() not in ("900", "vhf", "uhf"):
-    if sys.argv[1] not in FREQS:
-        FREQS.insert(0, sys.argv[1])
-    f_idx = FREQS.index(sys.argv[1])
+if _pos_args and _pos_args[0].lower() not in ("900", "vhf", "uhf"):
+    if _pos_args[0] not in FREQS:
+        FREQS.insert(0, _pos_args[0])
+    f_idx = FREQS.index(_pos_args[0])
 else:
     f_idx = 0
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -516,10 +518,20 @@ def ui(stdscr):
     proc = None
     active_log = None
     paused = False
-    pending_name = prompt_session_name(stdscr)
+    pending_name = None if SWEEP_ON_START else prompt_session_name(stdscr)
     all_msgs, sweep_res, sessions, sess_msgs, help_lines = [], [], [], [], []
     sel, scroll, sub_sel, sess_sel, sess_scroll, help_scroll = 0, 0, 0, 0, 0, 0
     page, last_page, view_src, sess_name, band_lbl = "main", "", "live", "", ""
+    if SWEEP_ON_START:
+        band_idx = {"900": 0, "vhf": 1, "uhf": 2}.get(BAND_MODE, 0)
+        band_lbl, lo_m, hi_m = BANDS[band_idx]
+        h, w = stdscr.getmaxyx()
+        stdscr.clear()
+        stdscr.addstr(0, 0, f" SWEEPING {band_lbl}... ".ljust(max(1, w - 1))[:max(1, w - 1)], curses.color_pair(1) | curses.A_BOLD)
+        stdscr.addstr(2, 1, "Scanning band (15s)...")
+        stdscr.refresh()
+        sweep_res = run_sweep(lo_m, hi_m, 15)
+        sub_sel, page = 0, "sweep"
     show_hex, auto_scan, dedup, kw_filter = False, False, True, ""
     msg_times, hold_until = [], 0.0
     last_hop, last_chk, plugged = time.time(), 0.0, True
@@ -708,9 +720,9 @@ def ui(stdscr):
                 stdscr.addstr(h - 1, 0, foot[:max(1, w - 1)], curses.color_pair(1))
             stdscr.refresh()
             ch = stdscr.getch()
+            if ch in (ord("q"), ord("Q")): break
             if page == "main":
-                if ch in (ord("q"), ord("Q")): break
-                elif ch in (ord("s"), ord("S")): sub_sel, page = 0, "band"
+                if ch in (ord("s"), ord("S")): sub_sel, page = 0, "band"
                 elif is_rt(ch) and msgs: view_src, page = "live", "view"
                 elif ch in (ord("p"), ord("P")):
                     if active_log is not None and not paused:
@@ -757,11 +769,11 @@ def ui(stdscr):
                 elif is_up(ch) and sel > 0: sel -= 1
                 elif is_dn(ch) and sel < len(msgs) - 1: sel += 1
             elif page == "help":
-                if is_lt(ch) or ch in (ord("q"), ord("Q"), ord("z"), ord("Z"), 27): page = "main"
+                if is_lt(ch): page = "main"
                 elif is_up(ch) and help_scroll > 0: help_scroll -= 1
                 elif is_dn(ch) and help_scroll < max(0, len(help_lines) - max(1, h - 3)): help_scroll += 1
             elif page == "view":
-                if is_lt(ch) or ch in (ord("q"), ord("Q")): page = "sess_view" if view_src == "sess" else "main"
+                if is_lt(ch): page = "sess_view" if view_src == "sess" else "main"
                 elif is_up(ch):
                     if view_src == "sess" and sess_sel > 0: sess_sel -= 1
                     elif view_src == "live" and sel > 0: sel -= 1
@@ -769,7 +781,7 @@ def ui(stdscr):
                     if view_src == "sess" and sess_sel < len(sess_msgs) - 1: sess_sel += 1
                     elif view_src == "live" and sel < len(msgs) - 1: sel += 1
             elif page == "band":
-                if is_lt(ch) or ch in (ord("q"), ord("Q")): page = "main"
+                if is_lt(ch): page = "main"
                 elif is_up(ch) and sub_sel > 0: sub_sel -= 1
                 elif is_dn(ch) and sub_sel < len(BANDS) - 1: sub_sel += 1
                 elif is_rt(ch):
@@ -782,19 +794,19 @@ def ui(stdscr):
                     sweep_res = run_sweep(lo_m, hi_m, 15)
                     proc = tune_to(f_idx, proc, GAINS[gain_idx], active_log); sub_sel, page = 0, "sweep"
             elif page == "sessions":
-                if is_lt(ch) or ch in (ord("q"), ord("Q")): page = "main"
+                if is_lt(ch): page = "main"
                 elif is_up(ch) and sub_sel > 0: sub_sel -= 1
                 elif is_dn(ch) and sub_sel < len(sessions) - 1: sub_sel += 1
                 elif is_rt(ch) and sessions:
                     sess_name, fp, _ = sessions[sub_sel]
                     sess_msgs = load_session_msgs(fp); sess_sel, sess_scroll, page = 0, 0, "sess_view"
             elif page == "sess_view":
-                if is_lt(ch) or ch in (ord("q"), ord("Q")): page = "sessions"
+                if is_lt(ch): page = "sessions"
                 elif is_up(ch) and sess_sel > 0: sess_sel -= 1
                 elif is_dn(ch) and sess_sel < len(sess_msgs) - 1: sess_sel += 1
                 elif is_rt(ch) and sess_msgs: view_src, page = "sess", "view"
             elif page == "list":
-                if is_lt(ch) or ch in (ord("q"), ord("Q")): page = "main"
+                if is_lt(ch): page = "main"
                 elif is_up(ch) and sub_sel > 0: sub_sel -= 1
                 elif is_dn(ch) and sub_sel < len(FREQS) - 1: sub_sel += 1
                 elif is_rt(ch) and FREQS: auto_scan = False; proc = tune_to(sub_sel, proc, GAINS[gain_idx], active_log); page = "main"
@@ -813,7 +825,7 @@ def ui(stdscr):
                     if was_active:
                         proc = tune_to(f_idx, proc, GAINS[gain_idx], active_log)
             elif page == "sweep":
-                if is_lt(ch) or ch in (ord("q"), ord("Q")): page = "main"
+                if is_lt(ch): page = "main"
                 elif is_up(ch) and sub_sel > 0: sub_sel -= 1
                 elif is_dn(ch) and sub_sel < len(sweep_res) - 1: sub_sel += 1
                 elif is_rt(ch) and sweep_res:
