@@ -80,6 +80,30 @@ menu_select() {
     done
 }
 
+# tmux refuses to start or attach a session from inside another tmux session, which
+# used to make background mode silently fall back to the menu (or exit). Explain instead.
+# Returns 0 (and shows the warning) when inside tmux, 1 otherwise.
+inside_tmux_warning() {
+    [[ -n "${TMUX:-}" ]] || return 1
+    local cur
+    cur=$(tmux display-message -p '#S' 2>/dev/null)
+    {
+        clear_screen
+        printf 'You are inside a tmux session (%s).\n\n' "${cur:-unknown}"
+        printf 'PagerPi background mode cannot start inside another tmux session.\n'
+        if tmux has-session -t pagerpi 2>/dev/null; then
+            printf 'PagerPi is already running in the background; it will reconnect\n'
+            printf 'when you run ./run.sh from outside tmux.\n'
+        fi
+        printf '\nTo leave this session: type  exit  (closes it)\n'
+        printf '                   or press Ctrl+B then D (keeps it running).\n'
+        printf 'Then run ./run.sh again. Direct Mode (4) works from here.\n\n'
+        printf 'Press any key to return to the menu...'
+    } >/dev/tty
+    read_key </dev/tty >/dev/null
+    return 0
+}
+
 MAIN_ITEMS=(
     "1) 900 MHz Band (929 - 932 MHz)"
     "2) VHF Band     (152 - 159 MHz)"
@@ -98,7 +122,7 @@ SWEEP_ITEMS=(
 )
 
 while true; do
-    if tmux has-session -t pagerpi 2>/dev/null; then
+    if [[ -z "${TMUX:-}" ]] && tmux has-session -t pagerpi 2>/dev/null; then
         tmux -2 attach -d -t pagerpi
         tmux has-session -t pagerpi 2>/dev/null && exit 0
     fi
@@ -108,9 +132,19 @@ while true; do
     case "$choice" in
         2) BAND="vhf" ;;
         3) BAND="uhf" ;;
-        4) clear_screen; python3 pagerpi "900"; continue ;;
+        4)
+            dchoice=$(menu_select "DIRECT MODE" "Band [1-3, q]" 0 "${SWEEP_ITEMS[@]}")
+            dchoice="${dchoice//[[:space:]]/}"
+            case "$dchoice" in
+                1) DBAND="900" ;;
+                2) DBAND="vhf" ;;
+                3) DBAND="uhf" ;;
+                *) continue ;;
+            esac
+            clear_screen; python3 pagerpi "$DBAND"; continue ;;
         5) clear_screen; less README.md; continue ;;
         6)
+            inside_tmux_warning && continue
             bchoice=$(menu_select "BAND SWEEP" "Sweep band [1-3, q]" 0 "${SWEEP_ITEMS[@]}")
             bchoice="${bchoice//[[:space:]]/}"
             case "$bchoice" in
@@ -127,6 +161,7 @@ while true; do
         *) BAND="900" ;;
     esac
 
+    inside_tmux_warning && continue
     tmux -2 new -s pagerpi "tmux set-option -t pagerpi mouse on >/dev/null 2>&1; exec python3 pagerpi \"$BAND\""
     tmux has-session -t pagerpi 2>/dev/null && exit 0
 done

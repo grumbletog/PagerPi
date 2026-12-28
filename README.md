@@ -24,9 +24,10 @@ A lightweight, terminal-based **POCSAG & FLEX** pager receiver, band scanner, an
    ```bash
    ./run.sh
    ```
-   * Select a band (`1`–`3`) for background `tmux` mode, `4` for direct single-terminal mode, `5` for the built-in guide, or `6` for **Band Sweep** (`./run.sh` passes `--sweep` to `pagerpi`).
+   * Select a band (`1`–`3`) for background `tmux` mode, `4` for direct single-terminal mode (pick a band, no `tmux`), `5` for the built-in guide, or `6` for **Band Sweep** (`./run.sh` passes `--sweep` to `pagerpi`).
    * **Detach (keep running in background):** `Ctrl + B`, then `D`
    * **Reattach:** `./run.sh` or `tmux -2 attach -d -t pagerpi`
+   * **Already inside tmux?** Background mode can't start inside another `tmux` session; `./run.sh` will say so and tell you how to leave it (Direct Mode still works).
 
 ## Keyboard Controls
 * `p` — **Start / Pause / Resume** reception (pausing keeps the current session & log open)
@@ -41,7 +42,7 @@ A lightweight, terminal-based **POCSAG & FLEX** pager receiver, band scanner, an
 * `k` — Live keyword or capcode filter with match highlighting (`Left`/`Esc`/`z` to clear)
 * `h` — Toggle readable text vs. raw/unparsed frames (`TXT` / `ALL`)
 * `v` — Browse and inspect saved session logs (`logs/`)
-* `Enter` — Open full-screen view for the selected message
+* `Enter` — Open full-screen view for the selected message (`f`/`x` previous/next message, `w`/`s` or PgUp/PgDn scroll long messages)
 * `?` — Open built-in Quick Start Guide & README
 * `q` — Quit decoder from any screen and return to the launcher menu (`z`/`Left`/`Esc` goes back one screen; `q` on menu exits to shell)
 * **Session Naming:** On launch (or when pressing `p` from `STOPPED`), enter a session name (letters, numbers, spaces, `_`, `-`, or `.`; `Enter` uses the timestamp default, `Esc` cancels) to create `logs/pagers_<name>.log` and `.raw`

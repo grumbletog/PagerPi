@@ -2,7 +2,17 @@
 import os
 if "TMUX" in os.environ: os.environ["TERM"] = "screen-256color"
 elif not os.environ.get("TERM"): os.environ["TERM"] = "xterm-256color"
-import curses, sys, textwrap, re, csv, glob, json, math, time, signal, subprocess, threading, queue
+import curses, sys, textwrap, re, csv, glob, json, math, time, signal, subprocess, threading, queue, tempfile
+
+def normalize_freq(raw):
+    """Return a canonical 'NNN.NNNNM' string (5 decimals only when needed), or None if invalid."""
+    raw = str(raw).strip().upper()
+    if not raw.endswith("M"):
+        raw += "M"
+    if not re.fullmatch(r"\d{2,4}(\.\d{1,5})?M", raw):
+        return None
+    out = f"{float(raw[:-1]):.5f}"
+    return (out[:-1] if out.endswith("0") else out) + "M"
 
 SWEEP_ON_START = "--sweep" in sys.argv[1:]
 _pos_args = [a for a in sys.argv[1:] if not a.startswith("-")]
@@ -16,17 +26,20 @@ BAND_FREQS = {
 DEFAULT_FREQS = BAND_FREQS[BAND_MODE]
 BANDS = [("900 MHz (929-932M)", 929.0, 932.0), ("VHF Band (152-159M)", 152.0, 159.0), ("UHF Band (454-463M)", 454.0, 463.0)]
 
-def switch_band(proc, active_log, GAINS):
-    global BAND_MODE, CFG, DEFAULT_FREQS, FREQS, f_idx, sub_sel, gain_idx
+def default_gain_idx():
+    return 1 if BAND_MODE == "900" else 3
+
+def switch_band(proc, logpath, GAINS):
+    """Cycle to the next band. Returns (proc, gain_idx); caller must store both."""
+    global BAND_MODE, CFG, DEFAULT_FREQS, FREQS, f_idx
     order = ["900", "vhf", "uhf"]
     BAND_MODE = order[(order.index(BAND_MODE) + 1) % len(order)]
     CFG = os.path.expanduser(f"~/.pager_freqs_{BAND_MODE}.json")
     DEFAULT_FREQS = BAND_FREQS[BAND_MODE]
     FREQS = load_freqs()
     f_idx = 0
-    sub_sel = 0
-    gain_idx = 1 if BAND_MODE == "900" else 3
-    return tune_to(f_idx, proc, GAINS[gain_idx], active_log)
+    gain_idx = default_gain_idx()
+    return tune_to(f_idx, proc, GAINS[gain_idx], logpath), gain_idx
 
 def load_readme_lines(w):
     quick = [
@@ -57,8 +70,14 @@ def load_freqs():
     if os.path.exists(CFG):
         try:
             data = json.load(open(CFG))
-            if isinstance(data, list) and data:
-                return data
+            if isinstance(data, list):
+                out = []
+                for fq in data:
+                    fq = normalize_freq(fq)
+                    if fq and fq not in out:
+                        out.append(fq)
+                if out:
+                    return out
         except Exception:
             pass
     return list(DEFAULT_FREQS)
@@ -70,10 +89,11 @@ def save_freqs(freqs):
         pass
 
 FREQS = load_freqs()
-if _pos_args and _pos_args[0].lower() not in ("900", "vhf", "uhf"):
-    if _pos_args[0] not in FREQS:
-        FREQS.insert(0, _pos_args[0])
-    f_idx = FREQS.index(_pos_args[0])
+_cli_freq = normalize_freq(_pos_args[0]) if _pos_args and _pos_args[0].lower() not in ("900", "vhf", "uhf") else None
+if _cli_freq:
+    if _cli_freq not in FREQS:
+        FREQS.insert(0, _cli_freq)
+    f_idx = FREQS.index(_cli_freq)
 else:
     f_idx = 0
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -86,8 +106,8 @@ reader_thread = None
 
 def usb_present():
     try:
-        out = subprocess.check_output("/usr/bin/lsusb", shell=True, text=True, stderr=subprocess.DEVNULL)
-        return bool(re.search(r"0bda:283|RTL283|Realtek", out, re.I))
+        out = subprocess.check_output(["lsusb"], text=True, stderr=subprocess.DEVNULL)
+        return bool(re.search(r"0bda:283[0-9]|RTL283", out, re.I))
     except Exception:
         return False
 
@@ -99,6 +119,39 @@ def is_noise(s):
     if len(words) < 2:
         return True
     if any(len(p) > 28 for p in parts) or sum(1 for c in s if c in "^`~\\|{}<>") >= 6:
+        return True
+    return False
+
+DUP_TAG_RE = re.compile(r"^\[x(\d+)(?:\s+grp)?\]\s*")
+DUP_TAIL_RE = re.compile(r"(?:\s*\[\d{1,3}\](?:\^\?|\]|\[|[A-Za-z0-9%]{1,3})*|\s*\^\?(?:\^\?)*)$")
+NUMERIC_RE = re.compile(r"[0-9\s\-.*#()U\[\]]+")
+
+def dedup_key(body):
+    """Normalised body used to spot repeats: drops our [xN] tag and trailing decode garbage."""
+    core = DUP_TAIL_RE.sub("", DUP_TAG_RE.sub("", body))
+    return re.sub(r"\s+", " ", core).strip().lower()[:45]
+
+def clean_score(body):
+    return (0 if re.search(r"\[\d{1,3}\]|\^\?", body) else 1000) + len(body)
+
+def merge_duplicate(all_msgs, item, window=50):
+    """Collapse item into a matching recent message in place. Returns True if merged."""
+    key = dedup_key(item[4])
+    if not key:
+        return False
+    # Numeric pages are only duplicates when sent to the same capcode.
+    numeric = NUMERIC_RE.fullmatch(DUP_TAG_RE.sub("", item[4]).strip()) is not None
+    for idx_m, m in enumerate(all_msgs[:window]):
+        if dedup_key(m[4]) != key or (numeric and m[3].rstrip("+") != item[3]):
+            continue
+        mt = DUP_TAG_RE.match(m[4])
+        cnt_m = int(mt.group(1)) + 1 if mt else 2
+        is_grp = " grp]" in m[4] or m[3].rstrip("+") != item[3]
+        tag = f"[x{cnt_m} grp]" if is_grp else f"[x{cnt_m}]"
+        to_lbl = f"{m[3]}+" if is_grp and not m[3].endswith("+") else m[3]
+        base_body = DUP_TAG_RE.sub("", m[4])
+        best_body = item[4] if clean_score(item[4]) > clean_score(base_body) else base_body
+        all_msgs[idx_m] = (item[0], item[1], item[2], to_lbl, f"{tag} {best_body}", item[5])
         return True
     return False
 
@@ -283,22 +336,31 @@ def load_session_msgs(fp):
     items.reverse()
     return items
 
+SWEEP_ACTIVE_DB = 6.0  # a bin counts as "keyed up" in a row when this far above its neighbours
+
 def run_sweep(lo_m, hi_m, secs=15):
-    tmp = "/var/tmp/ui_sweep.csv"
-    if os.path.exists(tmp):
-        os.remove(tmp)
+    fd, tmp = tempfile.mkstemp(prefix="pagerpi_sweep_", suffix=".csv")
+    os.close(fd)
+    try:
+        return _run_sweep(lo_m, hi_m, secs, tmp)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+def _run_sweep(lo_m, hi_m, secs, tmp):
     try:
         subprocess.run(
-            f"timeout {secs+5} rtl_power -f {lo_m}M:{hi_m}M:12.5k -g 28 -i 2 -e {secs}s {tmp}",
-            shell=True,
+            ["timeout", str(secs + 5), "rtl_power", "-f", f"{lo_m}M:{hi_m}M:12.5k", "-g", "28", "-i", "2", "-e", f"{secs}s", tmp],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
     except KeyboardInterrupt:
-        subprocess.run("pkill -9 rtl_power", shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["pkill", "-9", "rtl_power"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return []
     rows_bins = []
-    if os.path.exists(tmp):
+    if os.path.getsize(tmp) > 0:
         with open(tmp, errors="replace") as f:
             for row in csv.reader(f):
                 if len(row) < 7:
@@ -322,30 +384,35 @@ def run_sweep(lo_m, hi_m, secs=15):
                         bins[fm] = max(bins.get(fm, -999.0), v)
                 if bins:
                     rows_bins.append(bins)
-        os.remove(tmp)
     if not rows_bins:
         return []
     all_freqs = sorted({fm for b in rows_bins for fm in b})
-    n_rows = len(rows_bins)
     scored = []
     for fm in all_freqs:
-        vals = [b[fm] for b in rows_bins if fm in b]
-        if not vals:
+        nbrs = (round(fm - 0.025, 4), round(fm + 0.025, 4))
+        peak_db, floors, covered, active = -999.0, [], 0, 0
+        for b in rows_bins:
+            if fm not in b:
+                continue
+            peak_db = max(peak_db, b[fm])
+            row_nb = [b[n] for n in nbrs if n in b]
+            if not row_nb:
+                continue
+            row_floor = sum(row_nb) / len(row_nb)
+            floors.append(row_floor)
+            covered += 1
+            if b[fm] - row_floor >= SWEEP_ACTIVE_DB:
+                active += 1
+        if peak_db <= -999.0:
             continue
-        peak_db = max(vals)
-        hits = len(vals)
-        ratio = hits / n_rows
-        neighbors = [
-            b[nfm]
-            for b in rows_bins
-            for nfm in (round(fm - 0.025, 4), round(fm + 0.025, 4))
-            if nfm in b
-        ]
-        floor_db = sum(neighbors) / len(neighbors) if neighbors else peak_db
+        floor_db = sum(floors) / len(floors) if floors else peak_db
         prominence = max(0.0, peak_db - floor_db)
-        # Penalize near-100% constant carriers; reward intermittent bursts + prominence
-        carrier_penalty = 8.0 if ratio > 0.95 else 0.0
-        score = peak_db + (hits * 1.5) + (prominence * 1.2) - carrier_penalty
+        # Fraction of the rows covering this bin in which it was keyed up. Normalising by
+        # coverage (not total rows) keeps multi-hop sweeps and hop-edge bins comparable.
+        burst_ratio = active / covered if covered else 0.0
+        score = peak_db + prominence * 1.2 + burst_ratio * 10.0
+        if covered >= 3 and burst_ratio > 0.95:
+            score -= 18.0  # always-on carrier, not a paging burst
         scored.append((score, fm, peak_db))
     scored.sort(key=lambda x: x[0], reverse=True)
     results = []
@@ -483,11 +550,7 @@ def prompt_freq(stdscr, h, w):
         pass
     stdscr.nodelay(True)
     stdscr.timeout(150)
-    if not raw:
-        return None
-    if not raw.endswith("M"):
-        raw += "M"
-    return raw if re.fullmatch(r"\d{2,4}(\.\d{1,5})?M", raw) else None
+    return normalize_freq(raw) if raw else None
 
 def is_up(ch): return ch in (curses.KEY_UP, ord("f"), ord("F"))
 def is_dn(ch): return ch in (curses.KEY_DOWN, ord("x"), ord("X"))
@@ -514,13 +577,17 @@ def ui(stdscr):
         curses.init_pair(4, curses.COLOR_WHITE, curses.COLOR_RED)
         curses.init_pair(5, curses.COLOR_YELLOW, -1)
         curses.init_pair(6, curses.COLOR_CYAN, -1)
-    GAINS = ["19.7", "25.4", "29.7", "33.8"]; gain_idx = 1 if BAND_MODE == "900" else 3
+    GAINS = ["19.7", "25.4", "29.7", "33.8"]; gain_idx = default_gain_idx()
     proc = None
     active_log = None
     paused = False
+
+    def rx_log():
+        # Log path to retune with; None while paused so retuning only moves f_idx.
+        return None if paused else active_log
     pending_name = None if SWEEP_ON_START else prompt_session_name(stdscr)
     all_msgs, sweep_res, sessions, sess_msgs, help_lines = [], [], [], [], []
-    sel, scroll, sub_sel, sess_sel, sess_scroll, help_scroll = 0, 0, 0, 0, 0, 0
+    sel, scroll, sub_sel, sess_sel, sess_scroll, help_scroll, view_scroll = 0, 0, 0, 0, 0, 0, 0
     page, last_page, view_src, sess_name, band_lbl = "main", "", "live", "", ""
     if SWEEP_ON_START:
         band_idx = {"900": 0, "vhf": 1, "uhf": 2}.get(BAND_MODE, 0)
@@ -559,27 +626,13 @@ def ui(stdscr):
                     if auto_scan:
                         last_hop = now
                         hold_until = now + 10.0
-                merged = False
-                if dedup:
-                    strip_pfx = lambda txt: re.sub(r"(?:\s*\[\d{1,3}\](?:\^\?|\]|\[|[A-Za-z0-9%]{1,3})*|\s*\^\?(?:\^\?)*)$", "", re.sub(r"^(?:\[x\d+(?:\s+grp)?\]\s*)?(?:ALN|ALPHA|NUM):\s*", "", txt, flags=re.I))
-                    norm_new = re.sub(r"\s+", " ", strip_pfx(item[4])).strip().lower()[:45]
-                    for idx_m, m in enumerate(all_msgs[:50]):
-                        norm_old = re.sub(r"\s+", " ", strip_pfx(m[4])).strip().lower()[:45]
-                        if norm_new and norm_old == norm_new and (not item[4].startswith("NUM:") or m[3] == item[3]):
-                            mt = re.match(r"^\[x(\d+)", m[4])
-                            cnt_m = int(mt.group(1)) + 1 if mt else 2
-                            is_grp = (" grp]" in m[4]) or (m[3] != item[3])
-                            tag = f"[x{cnt_m} grp]" if is_grp else f"[x{cnt_m}]"
-                            to_lbl = f"{m[3]}+" if is_grp and not m[3].endswith("+") else m[3]
-                            base_body = re.sub(r"^\[x\d+(?:\s+grp)?\]\s*", "", m[4])
-                            clean_score = lambda t: (0 if re.search(r"\[\d{1,3}\]|\^\?", t) else 1000) + len(t)
-                            best_body = item[4] if clean_score(item[4]) > clean_score(base_body) else base_body
-                            all_msgs[idx_m] = (item[0], item[1], item[2], to_lbl, f"{tag} {best_body}", item[5])
-                            merged = True
-                            break
+                merged = dedup and merge_duplicate(all_msgs, item)
                 if not merged:
                     all_msgs.insert(0, item)
-                    if (show_hex or not item[5]) and sel > 0:
+                    # Keep the selection on the same message; in the reader view always,
+                    # on the list only when not pinned to the newest row.
+                    visible = (show_hex or not item[5]) and (not kw_filter or kw_filter.lower() in item[4].lower() or kw_filter.lower() in item[3].lower())
+                    if visible and (sel > 0 or (page == "view" and view_src == "live")):
                         sel += 1
             if got_burst:
                 last_hop = now
@@ -612,17 +665,23 @@ def ui(stdscr):
             if page == "view":
                 src = sess_msgs if view_src == "sess" else msgs
                 idx_v = sess_sel if view_src == "sess" else sel
+                view_rows = max(1, h - 4)
+                lw = max(1, w - 1)
+                lines = [""]
                 if src:
                     t, fq, proto, to, body, _ = src[idx_v]
-                    stdscr.addstr(1, 0, f"{t} | {fq} | {proto} | To:{to}"[:max(1, w - 1)], curses.color_pair(2))
-                    stdscr.addstr(2, 0, "-" * max(1, w - 1))
-                    lines = [body[i:i+w] for i in range(0, len(body), max(1, w))] or [""]
-                    for idx, ln in enumerate(lines[:max(1, h - 4)]):
+                    stdscr.addstr(1, 0, f"{t} | {fq} | {proto} | To:{to}"[:lw], curses.color_pair(2))
+                    stdscr.addstr(2, 0, "-" * lw)
+                    lines = [body[i:i + lw] for i in range(0, len(body), lw)] or [""]
+                    view_scroll = min(view_scroll, max(0, len(lines) - view_rows))
+                    for row, idx in enumerate(range(view_scroll, min(len(lines), view_scroll + view_rows))):
                         if idx == 0:
-                            draw_msg_line(stdscr, 3, 0, "", ln, max(1, w - 1), False, kw_filter)
+                            draw_msg_line(stdscr, 3, 0, "", lines[0], lw, False, kw_filter)
                         else:
-                            stdscr.addstr(3 + idx, 0, ln[:max(1, w - 1)])
-                stdscr.addstr(h - 1, 0, " [z]Back  [f/x]Prev/Next ".ljust(max(1, w - 1))[:max(1, w - 1)], curses.color_pair(1))
+                            stdscr.addstr(3 + row, 0, lines[idx][:lw])
+                more = len(lines) > view_rows
+                foot_v = " [z]Back [f/x]Prev/Next" + (f" [w/s]Scroll {view_scroll + 1}-{min(len(lines), view_scroll + view_rows)}/{len(lines)}" if more else "") + " "
+                stdscr.addstr(h - 1, 0, foot_v.ljust(lw)[:lw], curses.color_pair(1))
             elif page == "band":
                 stdscr.addstr(1, 0, "SELECT BAND TO SWEEP"[:max(1, w - 1)], curses.A_UNDERLINE)
                 for i, (bl, _, _) in enumerate(BANDS):
@@ -651,7 +710,7 @@ def ui(stdscr):
                     if idx >= len(help_lines):
                         break
                     stdscr.addstr(2 + i, 0, help_lines[idx][:max(1, w - 1)])
-                stdscr.addstr(h - 1, 0, " [Up/Dn]Scroll [z/q]Back ".ljust(max(1, w - 1))[:max(1, w - 1)], curses.color_pair(1))
+                stdscr.addstr(h - 1, 0, " [Up/Dn]Scroll [z]Back [q]Quit ".ljust(max(1, w - 1))[:max(1, w - 1)], curses.color_pair(1))
             elif page == "sess_view":
                 stdscr.addstr(1, 0, f"SESSION: {sess_name} ({len(sess_msgs)})"[:max(1, w - 1)], curses.A_UNDERLINE)
                 rows = max(1, h - 3)
@@ -723,14 +782,14 @@ def ui(stdscr):
             if ch in (ord("q"), ord("Q")): break
             if page == "main":
                 if ch in (ord("s"), ord("S")): sub_sel, page = 0, "band"
-                elif is_rt(ch) and msgs: view_src, page = "live", "view"
+                elif is_rt(ch) and msgs: view_src, view_scroll, page = "live", 0, "view"
                 elif ch in (ord("p"), ord("P")):
                     if active_log is not None and not paused:
                         stop_receiver(proc)
                         proc, paused = None, True
                     elif active_log is not None and paused:
                         paused = False
-                        proc = tune_to(f_idx, None, GAINS[gain_idx], active_log)
+                        proc = tune_to(f_idx, proc, GAINS[gain_idx], active_log)
                         last_hop = time.time()
                     else:
                         if pending_name is None:
@@ -747,7 +806,7 @@ def ui(stdscr):
                             while not q.empty():
                                 q.get_nowait()
                             sel, scroll = 0, 0
-                            proc = tune_to(f_idx, None, GAINS[gain_idx], active_log)
+                            proc = tune_to(f_idx, proc, GAINS[gain_idx], active_log)
                             last_hop = time.time()
                 elif ch in (ord("e"), ord("E")) and active_log is not None:
                     stop_receiver(proc)
@@ -758,13 +817,12 @@ def ui(stdscr):
                 elif kw_filter and is_lt(ch): kw_filter, sel, scroll = "", 0, 0
                 elif ch in (ord("g"), ord("G")):
                     gain_idx = (gain_idx + 1) % len(GAINS)
-                    proc = tune_to(f_idx, proc, GAINS[gain_idx], active_log)
+                    proc = tune_to(f_idx, proc, GAINS[gain_idx], rx_log())
                 elif ch in (ord("a"), ord("A")) and active_log is not None: auto_scan, last_hop = not auto_scan, now
-                elif ch in (ord("n"), ord("N")): auto_scan = False; proc = tune_to(f_idx + 1, proc, GAINS[gain_idx], active_log)
+                elif ch in (ord("n"), ord("N")): auto_scan = False; proc = tune_to(f_idx + 1, proc, GAINS[gain_idx], rx_log())
                 elif ch in (ord("l"), ord("L")): sub_sel, page = f_idx, "list"
                 elif ch in (ord("v"), ord("V")): sessions, sub_sel, page = list_sessions(), 0, "sessions"
-                elif ch in (ord("s"), ord("S")): sub_sel, page = 0, "band"
-                elif ch in (ord("b"), ord("B")): proc = switch_band(proc, active_log, GAINS)
+                elif ch in (ord("b"), ord("B")): proc, gain_idx = switch_band(proc, rx_log(), GAINS)
                 elif ch in (ord("?"), ord("/")): help_lines, help_scroll, page = load_readme_lines(w), 0, "help"
                 elif is_up(ch) and sel > 0: sel -= 1
                 elif is_dn(ch) and sel < len(msgs) - 1: sel += 1
@@ -774,12 +832,14 @@ def ui(stdscr):
                 elif is_dn(ch) and help_scroll < max(0, len(help_lines) - max(1, h - 3)): help_scroll += 1
             elif page == "view":
                 if is_lt(ch): page = "sess_view" if view_src == "sess" else "main"
+                elif ch in (ord("w"), ord("W"), curses.KEY_PPAGE) and view_scroll > 0: view_scroll -= 1
+                elif ch in (ord("s"), ord("S"), curses.KEY_NPAGE): view_scroll += 1  # clamped on draw
                 elif is_up(ch):
-                    if view_src == "sess" and sess_sel > 0: sess_sel -= 1
-                    elif view_src == "live" and sel > 0: sel -= 1
+                    if view_src == "sess" and sess_sel > 0: sess_sel, view_scroll = sess_sel - 1, 0
+                    elif view_src == "live" and sel > 0: sel, view_scroll = sel - 1, 0
                 elif is_dn(ch):
-                    if view_src == "sess" and sess_sel < len(sess_msgs) - 1: sess_sel += 1
-                    elif view_src == "live" and sel < len(msgs) - 1: sel += 1
+                    if view_src == "sess" and sess_sel < len(sess_msgs) - 1: sess_sel, view_scroll = sess_sel + 1, 0
+                    elif view_src == "live" and sel < len(msgs) - 1: sel, view_scroll = sel + 1, 0
             elif page == "band":
                 if is_lt(ch): page = "main"
                 elif is_up(ch) and sub_sel > 0: sub_sel -= 1
@@ -792,7 +852,7 @@ def ui(stdscr):
                     stdscr.addstr(2, 1, "Scanning band (15s)...")
                     stdscr.refresh()
                     sweep_res = run_sweep(lo_m, hi_m, 15)
-                    proc = tune_to(f_idx, proc, GAINS[gain_idx], active_log); sub_sel, page = 0, "sweep"
+                    proc = tune_to(f_idx, proc, GAINS[gain_idx], rx_log()); sub_sel, page = 0, "sweep"
             elif page == "sessions":
                 if is_lt(ch): page = "main"
                 elif is_up(ch) and sub_sel > 0: sub_sel -= 1
@@ -804,17 +864,18 @@ def ui(stdscr):
                 if is_lt(ch): page = "sessions"
                 elif is_up(ch) and sess_sel > 0: sess_sel -= 1
                 elif is_dn(ch) and sess_sel < len(sess_msgs) - 1: sess_sel += 1
-                elif is_rt(ch) and sess_msgs: view_src, page = "sess", "view"
+                elif is_rt(ch) and sess_msgs: view_src, view_scroll, page = "sess", 0, "view"
             elif page == "list":
                 if is_lt(ch): page = "main"
                 elif is_up(ch) and sub_sel > 0: sub_sel -= 1
                 elif is_dn(ch) and sub_sel < len(FREQS) - 1: sub_sel += 1
-                elif is_rt(ch) and FREQS: auto_scan = False; proc = tune_to(sub_sel, proc, GAINS[gain_idx], active_log); page = "main"
+                elif is_rt(ch) and FREQS: auto_scan = False; proc = tune_to(sub_sel, proc, GAINS[gain_idx], rx_log()); page = "main"
                 elif ch in (ord("b"), ord("B")):
-                    proc = switch_band(proc, active_log, GAINS)
+                    proc, gain_idx = switch_band(proc, rx_log(), GAINS)
+                    sub_sel = 0
                 elif ch in (ord("g"), ord("G")):
                     gain_idx = (gain_idx + 1) % len(GAINS)
-                    proc = tune_to(f_idx, proc, GAINS[gain_idx], active_log)
+                    proc = tune_to(f_idx, proc, GAINS[gain_idx], rx_log())
                 elif ch in (ord("a"), ord("A")):
                     nf = prompt_freq(stdscr, h, w)
                     if nf and nf not in FREQS: FREQS.append(nf); save_freqs(FREQS); sub_sel = len(FREQS) - 1
@@ -823,7 +884,7 @@ def ui(stdscr):
                     if sub_sel >= len(FREQS):
                         sub_sel = len(FREQS) - 1
                     if was_active:
-                        proc = tune_to(f_idx, proc, GAINS[gain_idx], active_log)
+                        proc = tune_to(f_idx, proc, GAINS[gain_idx], rx_log())
             elif page == "sweep":
                 if is_lt(ch): page = "main"
                 elif is_up(ch) and sub_sel > 0: sub_sel -= 1
@@ -833,14 +894,14 @@ def ui(stdscr):
                     if fq in FREQS and len(FREQS) > 1:
                         was_active = remove_freq(FREQS.index(fq))
                         if was_active:
-                            proc = tune_to(f_idx, proc, GAINS[gain_idx], active_log)
+                            proc = tune_to(f_idx, proc, GAINS[gain_idx], rx_log())
                             last_hop = time.time()
                     elif fq not in FREQS: FREQS.append(fq)
                     save_freqs(FREQS)
                 elif ch in (ord("t"), ord("T")) and sweep_res:
                     fq = sweep_res[sub_sel][0]
                     if fq not in FREQS: FREQS.append(fq); save_freqs(FREQS)
-                    auto_scan = False; proc = tune_to(FREQS.index(fq), proc, GAINS[gain_idx], active_log); page = "main"
+                    auto_scan = False; proc = tune_to(FREQS.index(fq), proc, GAINS[gain_idx], rx_log()); page = "main"
     finally:
         stop_receiver(proc)
 
